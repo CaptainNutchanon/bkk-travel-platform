@@ -1,0 +1,85 @@
+version: 2
+
+models:
+  - name: dim_date
+    description: "Calendar dimension (date_key = YYYYMMDD)."
+    columns:
+      - name: date_key
+        data_tests: [not_null, unique]
+
+  - name: dim_host
+    description: "One row per host."
+    columns:
+      - name: host_id
+        data_tests: [not_null, unique]
+
+  - name: dim_neighbourhood
+    description: "One row per Bangkok district."
+    columns:
+      - name: neighbourhood_key
+        data_tests: [not_null, unique]
+      - name: neighbourhood_name
+        data_tests: [not_null, unique]
+
+  - name: dim_listing
+    description: "One row per listing (latest snapshot)."
+    columns:
+      - name: listing_id
+        data_tests: [not_null, unique]
+      - name: host_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_host')
+                field: host_id
+      - name: neighbourhood_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_neighbourhood')
+                field: neighbourhood_key
+
+  - name: fct_listing_availability
+    description: "Fact: availability per listing per date."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "(listing_id || '-' || date_key)"
+    columns:
+      - name: listing_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_listing')
+                field: listing_id
+      - name: date_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+      - name: is_available
+        data_tests: [not_null]
+
+  - name: fct_reviews
+    description: "Fact: one row per guest review."
+    columns:
+      - name: review_id
+        data_tests: [not_null, unique]
+      - name: listing_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_listing')
+                field: listing_id
+      - name: date_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
