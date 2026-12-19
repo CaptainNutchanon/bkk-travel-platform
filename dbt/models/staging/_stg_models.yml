@@ -1,0 +1,51 @@
+version: 2
+
+models:
+  - name: stg_listings
+    description: "Typed listings from the latest Inside Airbnb snapshot (one row per listing)."
+    columns:
+      - name: listing_id
+        data_tests: [not_null, unique]
+      - name: host_id
+        data_tests: [not_null]
+      - name: room_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["Entire home/apt", "Private room", "Shared room", "Hotel room"]
+      - name: review_scores_rating
+        description: "0 to 5; NULL when the listing has no reviews."
+
+  - name: stg_calendar
+    description: "Availability per listing per date (about 365 days ahead)."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "(listing_id || '-' || calendar_date)"
+    columns:
+      - name: listing_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_listings')
+                field: listing_id
+      - name: calendar_date
+        data_tests: [not_null]
+      - name: is_available
+        data_tests: [not_null]
+
+  - name: stg_reviews
+    description: "One row per guest review."
+    columns:
+      - name: review_id
+        data_tests: [not_null, unique]
+      - name: listing_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_listings')
+                field: listing_id
+      - name: review_date
+        data_tests: [not_null]

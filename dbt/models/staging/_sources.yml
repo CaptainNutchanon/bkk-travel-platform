@@ -1,0 +1,10 @@
+version: 2
+
+sources:
+  - name: raw
+    description: "Inside Airbnb Bangkok, loaded by ingest/load_raw.py (CC BY 4.0, insideairbnb.com)"
+    schema: raw
+    tables:
+      - name: listings
+      - name: calendar
+      - name: reviews
