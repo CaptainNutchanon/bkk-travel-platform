@@ -1,0 +1,4 @@
+# Only for streaming/spark_windows.py. Needs Java 17, 21 or 25 on the machine.
+# Spark downloads its Kafka connector from Maven the first time the script runs.
+-r requirements-streaming.txt
+pyspark==4.3.0
