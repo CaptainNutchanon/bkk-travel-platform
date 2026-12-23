@@ -70,6 +70,35 @@ docker exec bkk_airflow airflow backfill create --dag-id bkk_batch_pipeline \
 `.env` and `data/` are git-ignored. The Airflow setup uses `airflow standalone`
 and has authentication turned off, which is for local development only.
 
+## Benchmark: pandas vs PySpark
+
+Same three questions on the real calendar data (11,286,530 rows, 3 MB as
+Parquet). Median of 5 runs, reading the file included. The script checks that
+both engines return the same answers.
+
+| Question | pandas | PySpark (local mode) |
+|---|---|---|
+| Availability rate per month | 0.33 s | 1.03 s |
+| Open nights per listing | 0.24 s | 0.79 s |
+| Join listings, rate per neighbourhood | 0.96 s | 1.08 s |
+| Engine startup | - | 3.20 s |
+| Peak RAM | 2,924 MB | 1,225 MB |
+
+- pandas was faster on every question: the data still fits in the RAM of one
+  machine, while Spark has extra startup and planning costs.
+- PySpark used about 42% of the RAM that pandas used.
+- The file is so small that Spark read it as 1 partition, so the read step used
+  1 of 28 CPU threads.
+- Limits: one dataset on one laptop, not a cluster. The data size at which
+  Spark becomes faster was not measured.
+
+Run it (needs Java 17, 21 or 25):
+
+    pip install -r requirements-benchmark.txt
+    python benchmark/pandas_vs_spark.py --snapshot 2026-09-22
+
+Full output: [benchmark/results.md](benchmark/results.md)
+
 ## Known limitations
 
 - Only one snapshot (2026-09-22) is loaded so far. Staging reads the latest
@@ -82,7 +111,6 @@ and has authentication turned off, which is for local development only.
 
 ## Roadmap (not done yet)
 
-- PySpark vs pandas benchmark on the same data
 - Simulated booking/search events with Kafka and Spark Structured Streaming
   (the events will be synthetic, not real Airbnb data)
 - GitHub Actions CI, dashboard (Metabase)

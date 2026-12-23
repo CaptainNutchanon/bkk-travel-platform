@@ -1,0 +1,4 @@
+# Only for benchmark/. Kept apart from requirements.txt so the Airflow image
+# does not have to download Spark. Needs Java 17, 21 or 25 on the machine.
+-r requirements.txt
+pyspark==4.3.0
