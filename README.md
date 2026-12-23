@@ -1,10 +1,17 @@
 # Bangkok Travel Data Platform
 
+[![CI](https://github.com/CaptainNutchanon/bkk-travel-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/CaptainNutchanon/bkk-travel-platform/actions/workflows/ci.yml)
+
 An ELT pipeline for Bangkok short-term rental data, built as a learning and
 portfolio project. It downloads Inside Airbnb data, stores it as Parquet, loads
 it into PostgreSQL and models it into a star schema with dbt. Airflow runs that
 batch flow in Docker. The finished star schema is copied to BigQuery, and a
-small Kafka pipeline handles **simulated** events.
+small Kafka and Spark pipeline handles **simulated** events. A Metabase dashboard
+shows the results, and GitHub Actions tests every push to `main`.
+
+![Metabase dashboard with five charts](docs/images/dashboard.png)
+
+*Data: Inside Airbnb, snapshot 2026-09-22, CC BY 4.0, cleaned and aggregated.*
 
 ```mermaid
 flowchart LR
@@ -16,6 +23,8 @@ flowchart LR
     E -->|real listing ids| P[producer.py<br/>SIMULATED events]
     P --> K[Kafka topic<br/>3 partitions]
     K -->|consumer.py| C
+    K -->|spark_windows.py<br/>counts per minute| S[(Postgres<br/>streaming)]
+    E -->|read-only user| M[Metabase<br/>dashboard]
     E -->|load_marts.py<br/>Parquet load jobs| G[(BigQuery<br/>sandbox)]
 ```
 
@@ -27,9 +36,11 @@ flowchart LR
 | Load | psycopg2 `COPY` | Delete + insert of one snapshot in a single transaction, with a row-count check. |
 | Transform | dbt-core 1.12 + dbt-postgres | `raw` → `staging` (typed views) → `marts` (star schema tables). |
 | Test | dbt tests | 41 tests on 9 models: unique, not_null, accepted_values, relationships, 2 custom SQL tests. |
+| CI | GitHub Actions | On every push to `main` and every PR: load a made-up sample, run `dbt build`. |
 | Orchestrate | Airflow 3.4 (Docker) | `download >> load_raw >> dbt_build`, retries, backfill by snapshot date. |
 | Cloud | BigQuery sandbox | The 6 marts tables, 12.05 million rows, replaced by Parquet load jobs. |
-| Stream | Kafka 4.4 (Docker) | Simulated events, at-least-once delivery, no duplicate rows. |
+| Stream | Kafka 4.4 (Docker), Spark 4.3 | Simulated events: stored one by one, and counted per minute. |
+| Dashboard | Metabase (Docker) | 5 charts on the marts, through a read-only database user. |
 
 Data size (snapshot 2026-09-22): listings 30,922 rows, calendar 11,286,530 rows,
 reviews 721,646 rows. A full DAG run takes about 1 minute on a laptop
@@ -43,8 +54,12 @@ reviews 721,646 rows. A full DAG run takes about 1 minute on a laptop
 | `dbt/` | Staging and marts models, tests |
 | `airflow/` | Docker image and DAG |
 | `bigquery/` | Copy the marts to BigQuery |
-| `streaming/` | Kafka producer and consumer (simulated events) |
+| `streaming/` | Kafka producer, consumer and Spark job (simulated events) |
+| `metabase/` | Read-only user and the SQL of the charts |
+| `docs/images/` | Dashboard screenshot |
 | `benchmark/` | pandas vs PySpark |
+| `ci/` | Made-up sample data for CI |
+| `.github/workflows/` | GitHub Actions workflow |
 
 ## Star schema
 
@@ -62,8 +77,9 @@ reviews 721,646 rows. A full DAG run takes about 1 minute on a laptop
 - **One DAG run = one snapshot.** Inside Airbnb publishes on irregular dates,
   so the DAG uses an `EventsTimetable` with the snapshot dates instead of cron.
   `airflow backfill create` replays every snapshot in a date range.
-- **Fail fast.** If a task fails, later tasks do not run, so the marts keep the
-  last good data instead of being rebuilt from incomplete input.
+- **Fail fast.** If the download or the load fails, dbt does not run, so the
+  marts keep the last good data. If a test on a mart fails, the run turns red,
+  but that table has already been rebuilt.
 - **Separate virtualenv in the Airflow image** so dbt and pandas versions never
   conflict with Airflow's own dependencies.
 
@@ -73,6 +89,7 @@ Requirements: Docker with Compose, Python 3.14 (only for running scripts by hand
 
 ```bash
 cp .env.example .env              # fill in a password; change POSTGRES_PORT if 5432 is taken
+mkdir -p data                     # create it yourself, or Docker makes it owned by root
 make up                           # Postgres on 127.0.0.1:${POSTGRES_PORT}
 make airflow-build                # build the Airflow image (first time only)
 make airflow-up                   # Airflow UI on http://localhost:8080 (local only, no login)
@@ -87,6 +104,13 @@ docker exec bkk_airflow airflow backfill create --dag-id bkk_batch_pipeline \
 
 `.env` and `data/` are git-ignored. The Airflow setup uses `airflow standalone`
 and has authentication turned off, which is for local development only.
+
+The scripts in the sections below run outside Docker, in a virtual environment:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate         # again in every new terminal
+```
 
 ## Benchmark: pandas vs PySpark
 
@@ -148,8 +172,34 @@ Run it (Postgres must be up and the dbt marts built):
     python streaming/producer.py --count 1000 --rate 50
     python streaming/consumer.py    # stop with Ctrl+C
 
-Limits: one broker, no password, throughput was not measured, and the events
-are not modelled in dbt or run by Airflow yet.
+### Counts per minute with Spark Structured Streaming
+
+`streaming/spark_windows.py` reads the same topic and counts events per
+1-minute window, neighbourhood and event type. The result is in
+`streaming.simulated_events_per_minute`.
+
+- Windows use the time the event happened, not the time Spark read it.
+- The watermark is 2 minutes: Spark can drop events that arrive later than that,
+  so it does not have to remember every old window.
+- Each write replaces the count (`ON CONFLICT ... DO UPDATE`), so writing the
+  same batch again does not add to it.
+- A checkpoint in `data/checkpoints/` keeps the Kafka position and the running
+  counts, so a restarted job continues where it stopped.
+
+| Test | Result |
+|---|---|
+| Read the 1,300 events already in Kafka | 137 bookings and 1,163 searches, the same as `consumer.py` |
+| Restart, then send 600 more while the job runs | total 1,900, nothing counted twice |
+
+Run it (needs Java 17, 21 or 25):
+
+    pip install -r requirements-spark-streaming.txt
+    python streaming/spark_windows.py                  # stop with Ctrl+C
+    python streaming/spark_windows.py --available-now  # read what is there, then stop
+
+Limits of the streaming part: one broker, no password, Spark in local mode,
+throughput was not measured, and the events are not modelled in dbt or run by
+Airflow yet.
 
 ## BigQuery
 
@@ -190,6 +240,47 @@ Run it (needs the gcloud CLI, your own project, and the dbt marts built):
     python bigquery/load_marts.py --dry-run    # only make the Parquet files
     python bigquery/load_marts.py
 
+## Dashboard
+
+The Metabase dashboard reads the marts of snapshot 2026-09-22 (screenshot at the
+top). The SQL of all five charts is in
+[metabase/questions.sql](metabase/questions.sql).
+
+- **Read-only access.** Metabase logs in as `metabase_ro`, which can read `marts`
+  and nothing else. `ALTER DEFAULT PRIVILEGES` keeps that access after dbt
+  rebuilds the tables.
+- **What it shows.** Vadhana, Huai Khwang and Khlong Toei hold about 40% of the
+  30,922 listings.
+- **How to read it.** An unavailable night is not always a booking. Reviews cover
+  only listings that are still in this snapshot, and 2026 is a partial year.
+
+Run it (Postgres must be up and the dbt marts built):
+
+    docker compose -f docker-compose.yml -f docker-compose.metabase.yml up -d metabase
+    # set METABASE_RO_PASSWORD in .env, then create the read-only user:
+    set -a && . ./.env && set +a
+    docker exec -i bkk_postgres sh -c 'psql -v ON_ERROR_STOP=1 -v ro_password="$1" \
+      -U "$POSTGRES_USER" -d "$POSTGRES_DB"' sh "$METABASE_RO_PASSWORD" \
+      < metabase/readonly_user.sql
+
+Then open http://localhost:3000 and add a PostgreSQL database with host
+`bkk_postgres`, port `5432` and user `metabase_ro`. The charts live in Metabase's
+own database, so on a new machine they have to be created again from the SQL file.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` starts an empty Postgres 17, loads a small sample
+with the real `ingest/load_raw.py`, and runs `dbt build` (9 models, 41 tests).
+If a model or a test fails, the run turns red. The first run took about 1 minute.
+
+- **The sample is made up** by `ci/make_sample.py` (5 listings, 150 calendar
+  rows, 8 reviews). It is not Inside Airbnb data. It includes awkward values
+  such as `$1,338.49`, an empty price and a host with two listings.
+- **No secrets.** The password in the workflow belongs to a temporary database
+  that is deleted when the job ends.
+- **Limits:** CI checks the code, not the quality of the real data. It does not
+  cover the download step, Airflow, Kafka, Spark, BigQuery or Metabase.
+
 ## Known limitations
 
 - Only one snapshot (2026-09-22) is loaded so far. Staging reads the latest
@@ -204,8 +295,7 @@ Run it (needs the gcloud CLI, your own project, and the dbt marts built):
 
 ## Roadmap (not done yet)
 
-- Spark Structured Streaming on the simulated events
-- GitHub Actions CI, dashboard (Metabase)
+- dbt models and an Airflow task for the simulated events
 - Cloud Storage as a raw layer, and dbt running directly on BigQuery
 
 ## Data source and license
