@@ -1,0 +1,3 @@
+# Only for streaming/. psycopg2 and python-dotenv come from requirements.txt.
+-r requirements.txt
+confluent-kafka==2.16.2

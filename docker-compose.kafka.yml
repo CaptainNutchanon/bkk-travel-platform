@@ -1,0 +1,31 @@
+# Kafka for local development (one node, no password). Use on its own:
+#   docker compose -f docker-compose.kafka.yml up -d
+services:
+  kafka:
+    image: apache/kafka:4.4.0
+    container_name: bkk_kafka
+    ports:
+      - "127.0.0.1:9092:9092" # open to this PC only
+    environment:
+      # One container plays both roles: broker (keeps messages) and
+      # controller (manages the cluster). Kafka 4 no longer needs ZooKeeper.
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      # Port 9092 is for our Python scripts, 9093 is for the controller only.
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # There is only one broker, so every message has one copy.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      # A typo in a topic name should be an error, not a new topic.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+
+volumes:
+  kafka_data:

@@ -12,6 +12,9 @@ flowchart LR
     C -->|dbt| D[(staging<br/>views)]
     D -->|dbt| E[(marts<br/>star schema)]
     F[Airflow DAG] -.runs.-> A
+    E -->|real listing ids| P[producer.py<br/>SIMULATED events]
+    P --> K[Kafka topic<br/>3 partitions]
+    K -->|consumer.py| C
 ```
 
 ## What it does
@@ -99,6 +102,40 @@ Run it (needs Java 17, 21 or 25):
 
 Full output: [benchmark/results.md](benchmark/results.md)
 
+## Streaming with Kafka (simulated events)
+
+**The search and booking events are simulated.** `streaming/producer.py` makes
+them up at random; they are not real Airbnb activity and say nothing about real
+demand. Only the listing ids and neighbourhood names come from the warehouse.
+
+- Kafka 4.4.0 runs as a single node in Docker.
+- The topic `simulated_events` has 3 partitions. The key is the neighbourhood,
+  so events of one neighbourhood stay in order. The cost is uneven partitions.
+- `streaming/consumer.py` writes to `raw.simulated_events`. It commits to
+  Postgres first and the Kafka offset second (at-least-once). `event_id` is the
+  primary key with `ON CONFLICT DO NOTHING`, so repeated messages add no rows.
+
+What was tested on one laptop:
+
+| Test | Result |
+|---|---|
+| Send 1,000 events | 1,000 rows in Postgres, lag 0 |
+| Send 300 more while the consumer is off | lag 300, all 300 read after restart |
+| Reset the offsets and read all 1,300 again | 0 new rows, still 1,300 unique events |
+
+Run it (Postgres must be up and the dbt marts built):
+
+    pip install -r requirements-streaming.txt
+    docker compose -f docker-compose.kafka.yml up -d
+    docker exec bkk_kafka /opt/kafka/bin/kafka-topics.sh \
+      --bootstrap-server localhost:9092 --create --topic simulated_events \
+      --partitions 3 --replication-factor 1
+    python streaming/producer.py --count 1000 --rate 50
+    python streaming/consumer.py    # stop with Ctrl+C
+
+Limits: one broker, no password, throughput was not measured, and the events
+are not modelled in dbt or run by Airflow yet.
+
 ## Known limitations
 
 - Only one snapshot (2026-09-22) is loaded so far. Staging reads the latest
@@ -111,8 +148,7 @@ Full output: [benchmark/results.md](benchmark/results.md)
 
 ## Roadmap (not done yet)
 
-- Simulated booking/search events with Kafka and Spark Structured Streaming
-  (the events will be synthetic, not real Airbnb data)
+- Spark Structured Streaming on the simulated events
 - GitHub Actions CI, dashboard (Metabase)
 - GCP version: GCS + BigQuery
 
