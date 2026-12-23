@@ -1,0 +1,4 @@
+# Only requirements.txt is needed to build the Airflow image.
+# Everything else (.env, data/, .venv/) stays out of the build.
+*
+!requirements.txt

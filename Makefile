@@ -18,3 +18,18 @@ psql:
 
 reset:
 > docker compose down -v
+
+AIRFLOW = docker compose -f docker-compose.yml -f docker-compose.airflow.yml
+.PHONY: airflow-build airflow-up airflow-down airflow-logs
+
+airflow-build:
+> $(AIRFLOW) build airflow
+
+airflow-up:
+> $(AIRFLOW) up -d
+
+airflow-down:
+> $(AIRFLOW) stop airflow airflow-db
+
+airflow-logs:
+> $(AIRFLOW) logs -f airflow

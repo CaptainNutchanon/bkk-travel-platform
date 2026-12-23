@@ -1,0 +1,58 @@
+# Airflow for local development. Use together with docker-compose.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.airflow.yml up -d
+services:
+  # Airflow's own database (run history, task states). Not our warehouse.
+  # No port is published, so only containers in this project can reach it.
+  airflow-db:
+    image: postgres:17
+    container_name: bkk_airflow_db
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow"]
+      interval: 5s
+      retries: 10
+
+  airflow:
+    build:
+      context: .
+      dockerfile: airflow/Dockerfile
+    image: bkk-airflow:3.4.1
+    container_name: bkk_airflow
+    command: standalone # all Airflow parts in one container: development only
+    user: "${AIRFLOW_UID:-1000}:0" # same user id as WSL, so files in data/ stay yours
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+    environment:
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-db:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      # No login page. Safe only because the port below is open to this PC only.
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True"
+      # Warehouse connection, read by load_raw.py and dbt. Values come from .env.
+      # Inside Docker the host is the container name and the port is 5432, not 5433.
+      POSTGRES_HOST: bkk_postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      RAW_DATA_PATH: /opt/pipeline/data/raw
+      # dbt writes its output here, because the dbt folder is mounted read-only
+      DBT_TARGET_PATH: /tmp/dbt/target
+      DBT_LOG_PATH: /tmp/dbt/logs
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags:ro
+      - ./ingest:/opt/pipeline/ingest:ro
+      - ./dbt:/opt/pipeline/dbt:ro
+      - ./data:/opt/pipeline/data
+      - airflow_logs:/opt/airflow/logs
+
+volumes:
+  airflow_db:
+  airflow_logs:
