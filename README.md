@@ -1,0 +1,96 @@
+# Bangkok Travel Data Platform
+
+A batch ELT pipeline for Bangkok short-term rental data, built as a learning
+and portfolio project. It downloads Inside Airbnb data, stores it as Parquet,
+loads it into PostgreSQL, models it into a star schema with dbt, and runs the
+whole flow as an Airflow DAG in Docker.
+
+```mermaid
+flowchart LR
+    A[Inside Airbnb<br/>CSV.gz] -->|download.py| B[Parquet<br/>data/raw]
+    B -->|load_raw.py<br/>COPY, one transaction| C[(Postgres<br/>raw)]
+    C -->|dbt| D[(staging<br/>views)]
+    D -->|dbt| E[(marts<br/>star schema)]
+    F[Airflow DAG] -.runs.-> A
+```
+
+## What it does
+
+| Layer | Tool | Details |
+|---|---|---|
+| Ingest | Python, pandas, pyarrow | Streams CSV.gz in 200k-row chunks to Parquet. All columns kept as text. |
+| Load | psycopg2 `COPY` | Delete + insert of one snapshot in a single transaction, with a row-count check. |
+| Transform | dbt-core 1.12 + dbt-postgres | `raw` → `staging` (typed views) → `marts` (star schema tables). |
+| Test | dbt tests | 50 tests: unique, not_null, accepted_values, relationships, 2 custom SQL tests. |
+| Orchestrate | Airflow 3.4 (Docker) | `download >> load_raw >> dbt_build`, retries, backfill by snapshot date. |
+
+Data size (snapshot 2026-09-22): listings 30,922 rows, calendar 11,286,530 rows,
+reviews 721,646 rows. A full DAG run takes about 1 minute on a laptop
+(dbt build is the slowest task, about 40 s).
+
+## Star schema
+
+- `fct_listing_availability`: one row per listing per calendar date
+- `fct_reviews`: one row per guest review
+- `dim_listing`, `dim_host`, `dim_neighbourhood`, `dim_date`
+
+## Design decisions
+
+- **Idempotent loads.** Each run deletes the rows of its snapshot and inserts
+  them again inside one transaction. Running it twice gives the same data, and
+  a failure halfway rolls back to the previous state.
+- **Raw stays raw.** Every source column is stored as text. Casting happens in
+  dbt staging, so a bad value never breaks ingestion.
+- **One DAG run = one snapshot.** Inside Airbnb publishes on irregular dates,
+  so the DAG uses an `EventsTimetable` with the snapshot dates instead of cron.
+  `airflow backfill create` replays every snapshot in a date range.
+- **Fail fast.** If a task fails, later tasks do not run, so the marts keep the
+  last good data instead of being rebuilt from incomplete input.
+- **Separate virtualenv in the Airflow image** so dbt and pandas versions never
+  conflict with Airflow's own dependencies.
+
+## Run it locally
+
+Requirements: Docker with Compose, Python 3.14 (only for running scripts by hand).
+
+```bash
+cp .env.example .env              # fill in a password; change POSTGRES_PORT if 5432 is taken
+make up                           # Postgres on 127.0.0.1:${POSTGRES_PORT}
+make airflow-build                # build the Airflow image (first time only)
+make airflow-up                   # Airflow UI on http://localhost:8080 (local only, no login)
+
+docker exec bkk_airflow airflow dags unpause bkk_batch_pipeline
+docker exec bkk_airflow airflow dags trigger bkk_batch_pipeline
+
+# replay every snapshot in a range, one run at a time
+docker exec bkk_airflow airflow backfill create --dag-id bkk_batch_pipeline \
+  --from-date 2026-01-01 --to-date 2026-12-31 --max-active-runs 1
+```
+
+`.env` and `data/` are git-ignored. The Airflow setup uses `airflow standalone`
+and has authentication turned off, which is for local development only.
+
+## Known limitations
+
+- Only one snapshot (2026-09-22) is loaded so far. Staging reads the latest
+  snapshot, so the marts always show the newest data.
+- Inside Airbnb's "unavailable" calendar days are not the same as bookings:
+  a host can block dates. The marts describe availability, not occupancy.
+- `price` is the listed nightly price at scrape time; the currency looks like
+  THB but this is not verified.
+- Surrogate keys use `md5()` text; integer keys would be smaller.
+
+## Roadmap (not done yet)
+
+- PySpark vs pandas benchmark on the same data
+- Simulated booking/search events with Kafka and Spark Structured Streaming
+  (the events will be synthetic, not real Airbnb data)
+- GitHub Actions CI, dashboard (Metabase)
+- GCP version: GCS + BigQuery
+
+## Data source and license
+
+Data from [Inside Airbnb](https://insideairbnb.com/get-the-data/), licensed
+under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). This project
+is not affiliated with Airbnb or Inside Airbnb. Raw data is not stored in this
+repository; `ingest/download.py` fetches it.
